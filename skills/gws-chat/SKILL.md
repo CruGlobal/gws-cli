@@ -55,6 +55,7 @@ gws chat <resource> <method> [flags]
   - `messagePins` — Operations on the 'messagePins' resource
   - `messages` — Operations on the 'messages' resource
   - `spaceEvents` — Operations on the 'spaceEvents' resource
+  - `threads` — Operations on the 'threads' resource
 
 ### users
 
