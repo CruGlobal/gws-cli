@@ -248,10 +248,47 @@ fn short_hash(input: &str) -> String {
     format!("{hash:016x}")[..8].to_string()
 }
 
+/// Oldest a discovery cache file may get before it is deleted. Keeps gws under
+/// the 30-day storage limit in the Google Cloud Service Specific Terms
+/// (General Service Terms, "Google Cloud Platform Access Tools").
+pub const CACHE_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+
+/// Deletes `*.json` files in `dir` at least `max_age` old, so
+/// `Duration::ZERO` clears them all. Best effort: errors are skipped.
+/// Returns how many files were deleted.
+pub fn prune_cache(dir: &std::path::Path, max_age: std::time::Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let age = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .unwrap_or_default();
+        if age >= max_age && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// Fetches and caches a Google Discovery Document.
 ///
 /// When `cache_dir` is `Some`, the document is cached on disk with a 24-hour
-/// TTL. Pass `None` to skip caching entirely.
+/// TTL, and cache files older than [`CACHE_MAX_AGE`] are deleted whenever a
+/// fresh document is written. Pass `None` to skip caching entirely.
 ///
 /// When `base_url` is `Some`, discovery is fetched from that base (e.g. a proxy)
 /// instead of `www.googleapis.com`, and the per-service `$discovery/rest`
@@ -337,6 +374,10 @@ pub async fn fetch_discovery_document(
         let cache_file = dir.join(discovery_cache_filename(service, version, base_url));
         if let Err(e) = tokio::fs::write(&cache_file, &body).await {
             tracing::warn!(error = %e, "Failed to write discovery cache");
+        }
+        let pruned = prune_cache(dir, CACHE_MAX_AGE);
+        if pruned > 0 {
+            tracing::debug!(count = pruned, "Pruned stale discovery cache files");
         }
     }
 
@@ -536,5 +577,48 @@ mod tests {
         );
         assert_eq!(redact_url("https://[::1]/p"), "https://[::1]/p");
         assert_eq!(redact_url("not a url"), "<unparseable URL>");
+    }
+
+    fn write_aged(path: &std::path::Path, age: std::time::Duration) {
+        std::fs::write(path, "{}").unwrap();
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
+    }
+
+    #[test]
+    fn test_prune_cache_removes_only_old_json_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let old = tmp.path().join("drive_v3.json");
+        let fresh = tmp.path().join("gmail_v1.json");
+        let old_other = tmp.path().join("notes.txt");
+        let old_dir = tmp.path().join("sub.json");
+        write_aged(&old, 31 * day);
+        write_aged(&fresh, day);
+        write_aged(&old_other, 31 * day);
+        std::fs::create_dir(&old_dir).unwrap();
+
+        assert_eq!(prune_cache(tmp.path(), CACHE_MAX_AGE), 1);
+        assert!(!old.exists());
+        assert!(fresh.exists());
+        assert!(old_other.exists());
+        assert!(old_dir.exists());
+    }
+
+    #[test]
+    fn test_prune_cache_zero_age_clears_all_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("drive_v3.json"), "{}").unwrap();
+        std::fs::write(tmp.path().join("chat_v1_3f575bcd.json"), "{}").unwrap();
+
+        assert_eq!(prune_cache(tmp.path(), std::time::Duration::ZERO), 2);
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn test_prune_cache_missing_dir_is_noop() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(prune_cache(&tmp.path().join("missing"), CACHE_MAX_AGE), 0);
     }
 }

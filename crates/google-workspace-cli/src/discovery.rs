@@ -35,7 +35,7 @@ pub async fn fetch_discovery_document(
     service: &str,
     version: &str,
 ) -> anyhow::Result<RestDescription> {
-    let cache_dir = crate::auth_commands::config_dir().join("cache");
+    let cache_dir = cache_dir();
     let base_url = base_url_override();
     google_workspace::discovery::fetch_discovery_document(
         service,
@@ -44,6 +44,16 @@ pub async fn fetch_discovery_document(
         base_url.as_deref(),
     )
     .await
+}
+
+/// Where discovery documents are cached (`<config dir>/cache`).
+pub fn cache_dir() -> std::path::PathBuf {
+    crate::auth_commands::config_dir().join("cache")
+}
+
+/// Deletes every cached discovery document. Returns how many were deleted.
+pub fn clear_cache() -> usize {
+    prune_cache(&cache_dir(), std::time::Duration::ZERO)
 }
 
 /// Warning for a discovery proxy used without `GOOGLE_WORKSPACE_CLI_AUTH=none`:
