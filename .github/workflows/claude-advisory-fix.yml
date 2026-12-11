@@ -67,7 +67,7 @@ jobs:
         id: deny
         if: steps.open.outputs.skip != 'true'
         continue-on-error: true
-        uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2.1.3
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check advisories
 
@@ -93,7 +93,7 @@ jobs:
           components: clippy
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # cargo-llvm-cov
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # cargo-llvm-cov
         with:
           tool: cargo-deny
 
@@ -106,7 +106,7 @@ jobs:
       # continue-on-error: a failed/timed-out run falls through to an issue.
       - name: Claude fix
         continue-on-error: true
-        uses: anthropics/claude-code-action@eb56b6666facdbd501035f4a0269d8caee2e7a8b # v1.0.289
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt: |
