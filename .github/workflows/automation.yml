@@ -18,7 +18,8 @@ name: Automation
 on:
   push:
     branches: [main]
-  pull_request_target:
+  # Not pull_request_target: GitHub blocks it on public repos by default.
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -53,7 +54,11 @@ jobs:
 
   file-labeler:
     name: File Labeler
-    if: github.event_name == 'pull_request_target'
+    # Fork and Dependabot PRs get a read-only token, so they go unlabeled.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0

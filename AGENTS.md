@@ -177,7 +177,7 @@ When adding a new helper or CLI command:
 
 ## PR Labels
 
-The File Labeler job (`.github/workflows/automation.yml`, rules in `.github/labeler.yml`) applies these to PRs automatically from changed files, with `sync-labels`, so hand-added `area:` labels that don't match the rules get removed. Add them by hand mainly on issues.
+The File Labeler job (`.github/workflows/automation.yml`, rules in `.github/labeler.yml`) applies these to PRs automatically from changed files, with `sync-labels`, so hand-added `area:` labels that don't match the rules get removed. Add them by hand mainly on issues. Fork and Dependabot PRs are not labeled (read-only token).
 
 - `area: discovery` — Discovery document fetching, caching, parsing
 - `area: http` — Request execution, URL building, response handling
