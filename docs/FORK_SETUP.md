@@ -134,6 +134,11 @@ Security notes:
   holding `CLAUDE_CODE_OAUTH_TOKEN`. This is an accepted trade-off; `RELEASE_TOKEN`
   is deliberately kept out of that job, and every merge is still gated on
   `CI Gate`. Rotate `CLAUDE_CODE_OAUTH_TOKEN` if a bad dependency is suspected.
+- GitHub blocks `pull_request_target` on public repos by default (since
+  2026-12-02). A repo Actions policy (Settings → Actions → Policies, "Allow
+  pull_request_target for Dependabot workflows") allows it for
+  `dependabot-automerge.yml` and `claude-dependabot-major.yml` only. A fork needs
+  the same policy, or those workflows fail at startup on every PR.
 - `claude-release.yml` splits the model (risk assessment) and the privileged merge
   (`RELEASE_TOKEN`) into separate jobs, so the release token never sits in the job
   that runs Claude. The merge uses `RELEASE_TOKEN` so the push re-triggers the
