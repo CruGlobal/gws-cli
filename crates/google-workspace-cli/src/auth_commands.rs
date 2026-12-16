@@ -227,7 +227,10 @@ fn auth_command() -> clap::Command {
                         .action(clap::ArgAction::SetTrue),
                 ),
         )
-        .subcommand(clap::Command::new("logout").about("Clear saved credentials and token cache"))
+        .subcommand(
+            clap::Command::new("logout")
+                .about("Clear saved credentials, token cache and discovery cache"),
+        )
 }
 
 /// Handle `gws auth <subcommand>`.
@@ -1238,6 +1241,8 @@ fn handle_logout() -> Result<(), GwsError> {
 
     // Invalidate cached account timezone (may belong to old account)
     crate::timezone::invalidate_cache();
+    // Google Cloud terms bar keeping API info once a tool is disconnected.
+    let discovery_removed = crate::discovery::clear_cache();
 
     let mut output = if removed.is_empty() {
         json!({
@@ -1253,6 +1258,9 @@ fn handle_logout() -> Result<(), GwsError> {
     };
     if !kept.is_empty() {
         output["kept"] = json!(kept);
+    }
+    if discovery_removed > 0 {
+        output["discovery_cache_removed"] = json!(discovery_removed);
     }
 
     println!(
@@ -1716,6 +1724,23 @@ mod tests {
 
         assert!(outside.exists());
         assert!(!cache.exists());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn logout_clears_discovery_cache() {
+        use crate::test_util::EnvVarGuard;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("gws");
+        let discovery = dir.join("cache");
+        std::fs::create_dir_all(&discovery).unwrap();
+        let doc = discovery.join("drive_v3.json");
+        std::fs::write(&doc, "{}").unwrap();
+        let _dir = EnvVarGuard::set("GOOGLE_WORKSPACE_CLI_CONFIG_DIR", &dir);
+
+        handle_logout().unwrap();
+
+        assert!(!doc.exists());
     }
 
     #[test]
