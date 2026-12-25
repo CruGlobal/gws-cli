@@ -93,7 +93,7 @@ jobs:
           components: clippy
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # cargo-llvm-cov
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # cargo-llvm-cov
         with:
           tool: cargo-deny
 
