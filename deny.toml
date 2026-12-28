@@ -20,6 +20,9 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant merged into zbus 6; waiting on secret-service" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names merged into zbus 6; waiting on secret-service" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive merged into zbus 6; waiting on secret-service" },
+    # Fix needs zbus 6. Path: keyring 4.2 -> zbus-secret-service-keyring-store 1.0 -> secret-service 5 -> zbus 5.
+    # Only keyring 5.0.0-alpha is on zbus 6. Drop once keyring 5 is stable.
+    { id = "RUSTSEC-2026-0724", reason = "fix needs zbus 6; blocked by keyring -> secret-service (zbus ^5), only alpha keyring available" },
 ]
 db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "deny"
