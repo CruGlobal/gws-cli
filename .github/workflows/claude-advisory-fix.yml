@@ -12,14 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# New RustSec advisories turn main's Cargo Deny red with no commit. Daily, if
-# advisories fail, Claude bumps the crates (or ignores unfixable ones) and opens a PR.
+# New RustSec advisories turn main's Cargo Deny red with no commit. Daily:
+#   1. recheck: a script tries lockfile bumps and drops unneeded deny.toml ignores. Auto-merges.
+#   2. fix: if advisories still fail, Claude fixes them (or ignores unfixable ones).
+# An open PR or issue skips step 2 but not step 1, which may replace a held PR.
 #
 # SECURITY: same trade-off as claude-dependabot-failures.yml. Claude compiles
 # updated crates (untrusted build scripts) in a job holding
 # CLAUDE_CODE_OAUTH_TOKEN. RELEASE_TOKEN lives only in the `open-pr` job, which
-# applies Claude's patch without building it and refuses `.github/` changes.
-# Any deny.toml change is held for a human. CI Gate still gates every merge.
+# applies patches without building them and refuses `.github/` and `scripts/` changes.
+# Claude's deny.toml changes are held for a human. CI Gate still gates every merge.
 name: Claude Advisory Fix
 
 on:
@@ -42,47 +44,60 @@ env:
   ISSUE_TITLE: 'Advisory check failing on main'
 
 jobs:
-  check:
-    name: Check advisories
+  recheck:
+    name: Recheck advisories
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
     outputs:
-      failed: ${{ steps.result.outputs.failed }}
+      failing: ${{ steps.result.outputs.failing }}
+      changed: ${{ steps.result.outputs.changed }}
+      handled: ${{ steps.result.outputs.handled }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 
-      - name: Skip if already handled
-        id: open
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # cargo-llvm-cov
+        with:
+          tool: cargo-deny
+
+      - name: Try bumps and stale ignores
+        run: scripts/advisory-recheck.py "$RUNNER_TEMP/out"
+
+      - name: Result
+        id: result
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          out="$RUNNER_TEMP/out"
+          git add -A
+          git diff --cached --binary > "$out/recheck.patch"
+          git diff --cached --stat
+          cat "$out/result.json"
           open_pr=$(gh pr list -R "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number --jq 'length')
           open_issue=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"$ISSUE_TITLE\" in:title" --json number --jq 'length')
-          if [ "$open_pr" != 0 ] || [ "$open_issue" != 0 ]; then
-            echo "Already has an open fix PR or issue."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
+          {
+            echo "failing=$(jq '.failing != {}' "$out/result.json")"
+            [ -s "$out/recheck.patch" ] && echo "changed=true" || echo "changed=false"
+            [ "$open_pr$open_issue" = 00 ] && echo "handled=false" || echo "handled=true"
+          } | tee -a "$GITHUB_OUTPUT"
 
-      - name: Cargo deny (advisories)
-        id: deny
-        if: steps.open.outputs.skip != 'true'
-        continue-on-error: true
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          command: check advisories
-
-      - name: Result
-        id: result
-        run: |
-          set -euo pipefail
-          if [ "${{ steps.deny.outcome }}" = failure ]; then
-            echo "failed=true" >> "$GITHUB_OUTPUT"
-          fi
+          name: advisory-recheck
+          path: ${{ runner.temp }}/out/
+          retention-days: 3
 
   fix:
     name: Claude fix
-    needs: check
-    if: needs.check.outputs.failed == 'true'
+    needs: recheck
+    if: needs.recheck.outputs.failing == 'true' && needs.recheck.outputs.handled == 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
@@ -97,11 +112,21 @@ jobs:
         with:
           tool: cargo-deny
 
-      - name: Capture advisory report
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: advisory-recheck
+          path: ${{ runner.temp }}/recheck
+
+      # Committed so Claude's patch holds only Claude's changes.
+      - name: Apply recheck patch
         run: |
           set -euo pipefail
-          cargo deny --color never check advisories > "$RUNNER_TEMP/advisories.txt" 2>&1 || true
-          cat "$RUNNER_TEMP/advisories.txt"
+          patch="$RUNNER_TEMP/recheck/recheck.patch"
+          if [ -s "$patch" ]; then
+            git apply --index "$patch"
+            git -c user.name=recheck -c user.email=recheck@localhost commit -q -m "recheck"
+          fi
+          cat "$RUNNER_TEMP/recheck/report.txt"
 
       # continue-on-error: a failed/timed-out run falls through to an issue.
       - name: Claude fix
@@ -111,7 +136,8 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt: |
             `cargo deny check advisories` fails on main. Its report is in
-            ${{ runner.temp }}/advisories.txt. Your job: make it pass with the
+            ${{ runner.temp }}/recheck/report.txt. A script already tried
+            `cargo update` on each crate and that was not enough. Your job: make it pass with the
             smallest safe change, or determine it needs a human.
 
             Steps:
@@ -133,7 +159,7 @@ jobs:
               5. If Cargo.toml/Cargo.lock changed, add a changeset
                  `.changeset/<name>.md` with `"gws-cli": patch` per AGENTS.md,
                  naming the advisory ids.
-              6. Do NOT commit, push, or touch `.github/`. Leave changes in the
+              6. Do NOT commit, push, or touch `.github/` or `scripts/`. Leave changes in the
                  working tree; a later step opens the PR.
               7. Write `claude-verdict.txt` in the repo root. First line exactly:
                    `MERGE` if everything passes and the change is only lockfile /
@@ -157,7 +183,6 @@ jobs:
           else
             printf 'GIVEUP\nClaude produced no verdict (error, timeout, or turn limit).\n' > "$RUNNER_TEMP/out/verdict.txt"
           fi
-          cp "$RUNNER_TEMP/advisories.txt" "$RUNNER_TEMP/out/advisories.txt"
           git add -A
           git diff --cached --binary > "$RUNNER_TEMP/out/fix.patch"
           git diff --cached --stat
@@ -170,7 +195,11 @@ jobs:
 
   open-pr:
     name: Open PR or issue
-    needs: fix
+    needs: [recheck, fix]
+    # Without `fix` when the recheck alone clears every advisory.
+    if: >-
+      !cancelled() && needs.recheck.result == 'success' && (needs.fix.result == 'success' ||
+      (needs.recheck.outputs.failing == 'false' && needs.recheck.outputs.changed == 'true'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -181,13 +210,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
+          fetch-depth: 0 # to compare with an existing PR branch
           # RELEASE_TOKEN so the PR's push and merge trigger CI.
           token: ${{ secrets.RELEASE_TOKEN }}
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: advisory-recheck
+          path: ${{ runner.temp }}/recheck
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.fix.result == 'success'
+        with:
           name: advisory-fix
-          path: ${{ runner.temp }}/out
+          path: ${{ runner.temp }}/claude
 
       - name: Open PR or issue
         env:
@@ -195,53 +231,9 @@ jobs:
           BOT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           REVIEWER: mattdrees
+          CLAUDE_RAN: ${{ needs.fix.result == 'success' }}
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/out"
-          verdict=$(head -n1 "$out/verdict.txt" | tr -d '[:space:]')
-          rationale=$(tail -n +2 "$out/verdict.txt")
-          files=""
-          [ ! -s "$out/fix.patch" ] || files=$(git apply --numstat "$out/fix.patch" | cut -f3)
-          if [ "$verdict" != GIVEUP ] && [ -n "$files" ] && grep -q '^\.github/' <<< "$files"; then
-            verdict=GIVEUP
-            rationale="Claude's patch touched .github/, which this workflow refuses to apply."$'\n\n'"$rationale"
-          fi
-          # Ignoring an advisory is a judgment call; never auto-merge it.
-          if [ "$verdict" = MERGE ] && grep -qx 'deny.toml' <<< "$files"; then
-            verdict=HOLD
-          fi
-
-          if [ "$verdict" = GIVEUP ] || [ -z "$files" ]; then
-            GH_TOKEN="$BOT_TOKEN" gh issue create --title "$ISSUE_TITLE" --assignee "$REVIEWER" --body "\`cargo deny check advisories\` fails on main and Claude could not fix it: $RUN_URL
-
-          $rationale
-
-          <details><summary>Report</summary>
-
-          \`\`\`
-          $(head -c 50000 "$out/advisories.txt")
-          \`\`\`
-          </details>"
-            exit 0
-          fi
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$BRANCH"
-          git apply --index "$out/fix.patch"
-          git commit -m "fix(deps): resolve RustSec advisories" -m "$rationale"
-          git push --force origin "$BRANCH"
-          url=$(gh pr create --head "$BRANCH" --title "fix(deps): resolve RustSec advisories" --body "🤖 Claude fixed advisories failing \`cargo deny\` on main: $RUN_URL
-
-          Verdict: **$verdict**
-
-          $rationale")
-          if [ "$verdict" = MERGE ]; then
-            gh pr merge "$url" --auto --squash --delete-branch
-          else
-            export GH_TOKEN="$BOT_TOKEN"
-            gh label create needs-human-review --color FBCA04 \
-              --description "Automated change held for manual review" 2>/dev/null || true
-            gh pr edit "$url" --add-label needs-human-review
-            gh pr comment "$url" --body "@$REVIEWER Claude held this fix for your review."
-          fi
+          args=("$RUNNER_TEMP/recheck")
+          [ "$CLAUDE_RAN" != true ] || args+=("$RUNNER_TEMP/claude")
+          scripts/advisory-open-pr.sh "${args[@]}"

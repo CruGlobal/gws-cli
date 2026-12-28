@@ -27,7 +27,7 @@
 #   (arbitrary code) in a job that holds CLAUDE_CODE_OAUTH_TOKEN. A malicious major
 #   release could attempt to exfiltrate that token or push commits. Mitigations:
 #     - Every merge is still gated on the required `CI Gate` check (clippy, tests,
-#       cargo-deny, cargo-audit) — Claude cannot merge around it.
+#       cargo-deny) — Claude cannot merge around it.
 #     - Only Dependabot-authored MAJOR bumps reach the adapt job.
 #     - RELEASE_TOKEN is deliberately NOT present here (it would be readable by the
 #       untrusted build); pushes and merges use GITHUB_TOKEN.
