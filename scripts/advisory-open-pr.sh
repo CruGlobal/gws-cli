@@ -18,7 +18,8 @@
 #
 # Usage: advisory-open-pr.sh RECHECK_DIR [CLAUDE_DIR]
 #   RECHECK_DIR  recheck.patch, result.json, summary.md, report.txt (advisory-recheck.py)
-#   CLAUDE_DIR   fix.patch (on top of recheck.patch), verdict.txt
+#   CLAUDE_DIR   fix.patch (on top of recheck.patch), verdict.txt, maybe ignores.json
+# If advisories still fail and there is no CLAUDE_DIR, only checks on the open PR.
 # Env: GH_TOKEN (RELEASE_TOKEN), BOT_TOKEN, BRANCH, ISSUE_TITLE, REVIEWER, RUN_URL
 
 set -euo pipefail
@@ -36,6 +37,24 @@ hold() { # PR MESSAGE
   GH_TOKEN="$BOT_TOKEN" gh pr comment "$1" --body "@$REVIEWER $2"
 }
 
+open_pr() {
+  gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty'
+}
+
+hold_if_ci_failed() { # PR
+  local state
+  state=$(gh pr view "$1" --json labels,statusCheckRollup --jq \
+    'if any(.labels[]; .name == "needs-human-review") then "held"
+     elif any(.statusCheckRollup[]; .name == "CI Gate" and .conclusion == "FAILURE") then "failed" else "ok" end')
+  [ "$state" != failed ] || hold "$1" "CI fails on this automated fix, so it can't merge itself."
+}
+
+if [ -z "$claude" ] && [ "$(jq '.failing != {}' "$recheck/result.json")" = true ]; then
+  pr=$(open_pr)
+  [ -z "$pr" ] || hold_if_ci_failed "$pr"
+  exit 0
+fi
+
 verdict=MERGE
 rationale=$(cat "$recheck/summary.md")
 [ ! -s "$recheck/recheck.patch" ] || git apply --index "$recheck/recheck.patch"
@@ -51,11 +70,22 @@ if [ -n "$claude" ]; then
     verdict=GIVEUP
     rationale="Claude's patch touched .github/ or scripts/, which this workflow refuses to apply."$'\n\n'"$rationale"
   fi
-  # Ignoring an advisory is a judgment call; never auto-merge it.
-  if [ "$verdict" = MERGE ] && grep -qx 'deny.toml' <<< "$files"; then
+  # Claude requests ignores in ignores.json; its own deny.toml edits never auto-merge.
+  if [ "$verdict" != GIVEUP ] && grep -qx 'deny.toml' <<< "$files"; then
     verdict=HOLD
   fi
-  if [ "$verdict" = GIVEUP ] || [ -z "$files" ]; then
+  if [ "$verdict" != GIVEUP ] && [ -s "$claude/ignores.json" ]; then
+    concerns=$(scripts/advisory-ignore.py "$recheck/result.json" "$claude/ignores.json")
+    git add deny.toml
+    [ "$verdict" != MERGE ] || verdict=HOLD # MERGE means no ignores
+    if [ -n "$concerns" ]; then
+      verdict=HOLD
+      rationale+=$'\n\n'"Held because:"$'\n'"$concerns"
+    fi
+  elif [ "$verdict" = IGNORE ]; then
+    verdict=HOLD
+  fi
+  if [ "$verdict" = GIVEUP ] || git diff --cached --quiet "$tree"; then
     GH_TOKEN="$BOT_TOKEN" gh issue create --title "$ISSUE_TITLE" --assignee "$REVIEWER" --body "\`cargo deny check advisories\` fails on main and Claude could not fix it: $RUN_URL
 
 $rationale
@@ -80,7 +110,7 @@ if git diff --cached --quiet -- Cargo.lock Cargo.toml crates && [ -z "$claude" ]
   title="chore(deps): drop stale advisory ignores"
 fi
 
-pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+pr=$(open_pr)
 if [ -n "$pr" ]; then
   git fetch -q origin "$BRANCH"
   theirs=$(git rev-parse FETCH_HEAD)
@@ -91,10 +121,7 @@ if [ -n "$pr" ]; then
   fi
   if [ "$(git diff "$base...$theirs")" = "$(git diff --cached)" ]; then
     echo "#$pr already has this fix."
-    state=$(gh pr view "$pr" --json labels,statusCheckRollup --jq \
-      'if any(.labels[]; .name == "needs-human-review") then "held"
-       elif any(.statusCheckRollup[]; .name == "CI Gate" and .conclusion == "FAILURE") then "failed" else "ok" end')
-    [ "$state" != failed ] || hold "$pr" "CI fails on this automated fix, so it can't merge itself."
+    hold_if_ci_failed "$pr"
     exit 0
   fi
 fi
@@ -119,8 +146,10 @@ else
   pr=$(gh pr create --head "$BRANCH" --title "$title" --body "$body")
 fi
 
-if [ "$verdict" = MERGE ]; then
+if [ "$verdict" = MERGE ] || [ "$verdict" = IGNORE ]; then
   gh pr merge "$pr" --auto --squash --delete-branch
+  [ "$verdict" = MERGE ] || GH_TOKEN="$BOT_TOKEN" gh pr comment "$pr" \
+    --body "@$REVIEWER FYI: this ignores an advisory and will merge itself once CI passes. The daily recheck drops the ignore when a fix is released."
 else
   hold "$pr" "Claude held this fix for your review."
 fi
